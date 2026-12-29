@@ -7,24 +7,20 @@ No RTPLAN geometry is used.
 
 Direction
 ---------
-Needles are parallel. ``insertion_direction`` points from the template into
-the target (entry → tip).
-
-The axis is the principal axis of the target (PTV, or CTV if there is no
-PTV) that is most aligned with patient superior. That axis follows the
-apex-to-base direction of the target, which is the usual transperineal
-insertion sense. The axis is oriented toward superior (+Z).
-
-If the target has no cranio-caudal principal axis, the patient superior
-direction ``[0, 0, 1]`` is used.
+The template is parallel to the (x, y) plane and therefore perpendicular
+to the z axis. Needles are parallel to z. ``insertion_direction`` is
+``[0, 0, 1]``, from the template into the target (entry → tip).
 
 Grid
 ----
-Candidate holes lie on a rectangular lattice in the template plane, which
-is perpendicular to the insertion direction. Default spacing is 5 mm, the
-usual prostate-template pitch. The lattice covers the projected target
-plus a margin. A hole is kept when its needle intersects the target box
-expanded by that margin.
+Candidate holes lie on a rectangular lattice in the template plane.
+Default spacing is 5 mm, the usual prostate-template pitch. The lattice
+covers the projected target plus a margin. A hole is kept when its needle
+intersects the target box expanded by that margin.
+
+The template plane, the holes, and the needle tips stay a clearance
+inside the image volume. They are not placed on the image surface or
+edge.
 """
 
 import numpy as np
@@ -36,31 +32,16 @@ TEMPLATE_SPACING_MM = 5.0     # hole pitch of a standard prostate template
 TEMPLATE_MARGIN_MM = 10.0     # extra coverage beyond the projected target
 TEMPLATE_OFFSET_MM = 10.0     # template plane this far beyond the target, entry side
 TEMPLATE_TIP_MARGIN_MM = 5.0  # needle continues this far past the target, tip side
+TEMPLATE_IMAGE_CLEARANCE_MM = 10.0  # keep the template this far inside the image faces
 
-_DIR_EPS = 1e-15
-_AXIS_Z_MIN = 0.5             # treat the axis as cranio-caudal above this |z|
+# Template parallel to the (x, y) plane: needles along +z.
+INSERTION_DIRECTION = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+TEMPLATE_AXIS_U = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+TEMPLATE_AXIS_V = np.array([0.0, 1.0, 0.0], dtype=np.float64)
 
 
 def _as_xyz(values):
     return np.asarray(values, dtype=np.float64).reshape(3)
-
-
-def _unit(vector):
-    v = _as_xyz(vector)
-    n = float(np.linalg.norm(v))
-    if n <= _DIR_EPS:
-        raise ValueError("Cannot normalise a zero-length direction.")
-    return v / n
-
-
-def plane_axes(direction):
-    """Orthonormal in-plane axes ``(u, v)`` perpendicular to ``direction``."""
-    n = _unit(direction)
-    helper = np.array([1.0, 0.0, 0.0]) if abs(n[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
-    u = np.cross(n, helper)
-    u = u / np.linalg.norm(u)
-    v = np.cross(n, u)
-    return u, v
 
 
 def _mask_world_points(mask, origin, spacing):
@@ -95,50 +76,23 @@ def template_target_names(ctv_names, ptv_names):
     return list(ctv_names)
 
 
-def choose_insertion_direction(target_pts):
-    """Choose a structure-based parallel-needle insertion axis.
-
-    The axis is the target principal axis most aligned with patient
-    superior, oriented toward +Z. If no such cranio-caudal axis exists,
-    the patient superior direction is used.
-
-    Returns
-    -------
-    direction : ndarray (3,)
-        Unit vector, entry → tip.
-    source : str
-        ``"target_principal_axis"`` or ``"patient_superior"``.
-    """
-    fallback = np.array([0.0, 0.0, 1.0], dtype=np.float64)
-    pts = np.asarray(target_pts, dtype=np.float64).reshape(-1, 3)
-    if len(pts) < 3:
-        return fallback, "patient_superior"
-
-    centred = pts - pts.mean(axis=0)
-    cov = centred.T @ centred / float(len(pts))
-    _evals, evecs = np.linalg.eigh(cov)
-
-    best = None
-    best_align = -1.0
-    for i in range(3):
-        axis = evecs[:, i]
-        align = abs(float(axis[2]))
-        if align > best_align:
-            best_align = align
-            best = axis
-
-    if best is None or best_align < _AXIS_Z_MIN:
-        return fallback, "patient_superior"
-
-    direction = _unit(best)
-    if direction[2] < 0.0:
-        direction = -direction
-    return direction, "target_principal_axis"
-
-
 def _expand_box(box_min, box_max, margin_mm):
     margin = float(margin_mm)
     return _as_xyz(box_min) - margin, _as_xyz(box_max) + margin
+
+
+def image_outer_bounds(origin, spacing, shape):
+    """Outer faces of the image volume in world mm.
+
+    ``shape`` is ``(nz, ny, nx)``. The faces lie half a voxel beyond the
+    first and last voxel centres.
+    """
+    nz, ny, nx = (int(n) for n in shape)
+    origin = _as_xyz(origin)
+    spacing = _as_xyz(spacing)
+    corner_a = origin - 0.5 * spacing
+    corner_b = origin + (np.array([nx, ny, nz], dtype=np.float64) - 0.5) * spacing
+    return np.minimum(corner_a, corner_b), np.maximum(corner_a, corner_b)
 
 
 def build_needle_template(
@@ -150,6 +104,7 @@ def build_needle_template(
     margin_mm=TEMPLATE_MARGIN_MM,
     offset_mm=TEMPLATE_OFFSET_MM,
     tip_margin_mm=TEMPLATE_TIP_MARGIN_MM,
+    image_clearance_mm=TEMPLATE_IMAGE_CLEARANCE_MM,
 ):
     """Build a parallel-hole insertion template covering the target.
 
@@ -164,6 +119,9 @@ def build_needle_template(
     spacing_mm, margin_mm, offset_mm, tip_margin_mm : float
         Hole pitch, coverage margin, entry-side plane offset, and tip-side
         needle extension.
+    image_clearance_mm : float
+        Minimum distance from the template plane, holes, and needle tips
+        to the outer faces of the image.
 
     Returns
     -------
@@ -174,6 +132,8 @@ def build_needle_template(
     """
     if spacing_mm <= 0.0:
         raise ValueError("Template hole spacing must be positive.")
+    if image_clearance_mm < 0.0:
+        raise ValueError("Image clearance must be >= 0.")
 
     target_mask = _union_mask(masks, target_names)
     if target_mask is None:
@@ -185,14 +145,31 @@ def build_needle_template(
         masks, origin, spacing, names=target_names,
     )
 
-    direction, source = choose_insertion_direction(target_pts)
-    axis_u, axis_v = plane_axes(direction)
+    direction = INSERTION_DIRECTION.copy()
+    axis_u = TEMPLATE_AXIS_U.copy()
+    axis_v = TEMPLATE_AXIS_V.copy()
+    source = "xy_plane"
 
-    along = (target_pts - target_centroid) @ direction
-    s_min = float(along.min())
-    s_max = float(along.max())
-    plane_origin = target_centroid + direction * (s_min - float(offset_mm))
-    insertion_depth = (s_max - s_min) + float(offset_mm) + float(tip_margin_mm)
+    image_min, image_max = image_outer_bounds(origin, spacing, target_mask.shape)
+    clearance = float(image_clearance_mm)
+    if np.any((image_max - image_min) <= 2.0 * clearance):
+        raise ValueError("Image is too small for the template image clearance.")
+    inner_min = image_min + clearance
+    inner_max = image_max - clearance
+
+    target_z_min = float(target_pts[:, 2].min())
+    target_z_max = float(target_pts[:, 2].max())
+    plane_z = target_z_min - float(offset_mm)
+    plane_z = min(max(plane_z, float(inner_min[2])), float(inner_max[2]))
+    tip_z = target_z_max + float(tip_margin_mm)
+    tip_z = min(tip_z, float(inner_max[2]))
+    if tip_z <= plane_z:
+        raise ValueError("No insertion depth remains inside the image clearance.")
+
+    plane_origin = np.array(
+        [target_centroid[0], target_centroid[1], plane_z], dtype=np.float64,
+    )
+    insertion_depth = tip_z - plane_z
 
     rel = target_pts - plane_origin
     target_u = rel @ axis_u
@@ -222,6 +199,9 @@ def build_needle_template(
             u = centre_u + i * float(spacing_mm)
             v = centre_v + j * float(spacing_mm)
             xyz = plane_origin + u * axis_u + v * axis_v
+            if (xyz[0] < inner_min[0] or xyz[0] > inner_max[0]
+                    or xyz[1] < inner_min[1] or xyz[1] > inner_max[1]):
+                continue
             t_enter, t_exit = line_aabb_intersection(
                 xyz, direction, keep_min, keep_max,
             )
@@ -239,12 +219,10 @@ def build_needle_template(
     holes_uv = np.asarray(holes_uv, dtype=np.float64)
     holes_xyz = np.asarray(holes_xyz, dtype=np.float64)
     needle_tips = np.asarray(needle_tips, dtype=np.float64)
-    angle_from_superior = float(np.degrees(np.arccos(np.clip(direction[2], -1.0, 1.0))))
 
     return {
         "insertion_direction": direction,
         "direction_source": source,
-        "angle_from_superior_deg": angle_from_superior,
         "plane_origin": plane_origin,
         "axis_u": axis_u,
         "axis_v": axis_v,
@@ -252,6 +230,9 @@ def build_needle_template(
         "margin_mm": float(margin_mm),
         "offset_mm": float(offset_mm),
         "tip_margin_mm": float(tip_margin_mm),
+        "image_clearance_mm": float(image_clearance_mm),
+        "image_min": image_min,
+        "image_max": image_max,
         "insertion_depth_mm": float(insertion_depth),
         "target_names": list(target_names),
         "target_centroid": target_centroid,
@@ -293,23 +274,17 @@ def print_needle_template(template):
     """Print the template axis, plane, and hole count."""
     d = template["insertion_direction"]
     p = template["plane_origin"]
-    source = template["direction_source"]
-    source_text = (
-        "target principal axis"
-        if source == "target_principal_axis"
-        else "patient superior axis"
-    )
     print(f"\n{'='*70}")
     print("NEEDLE INSERTION TEMPLATE")
     print(f"{'='*70}")
-    print(f"  Direction source      : {source_text}")
+    print("  Template plane        : parallel to (x, y), perpendicular to z")
     print(f"  Insertion direction   : [{d[0]:.4f}, {d[1]:.4f}, {d[2]:.4f}]  "
           f"(entry -> tip)")
-    print(f"  Angle from superior   : {template['angle_from_superior_deg']:.2f} deg")
     print(f"  Template plane origin : [{p[0]:.2f}, {p[1]:.2f}, {p[2]:.2f}] mm")
     print(f"  Hole spacing          : {template['spacing_mm']:g} mm")
     print(f"  Coverage margin       : {template['margin_mm']:g} mm")
     print(f"  Plane offset          : {template['offset_mm']:g} mm beyond the target")
+    print(f"  Image clearance       : {template['image_clearance_mm']:g} mm inside the image faces")
     print(f"  Insertion depth       : {template['insertion_depth_mm']:.2f} mm")
     print(f"  Target coverage       : {template['target_names']}")
     print(f"  Candidate holes       : {template['n_holes']}")

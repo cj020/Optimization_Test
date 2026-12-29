@@ -21,6 +21,7 @@ from needle_mesh import (
     structure_search_bounds,
 )
 from needle_template import (
+    TEMPLATE_IMAGE_CLEARANCE_MM,
     TEMPLATE_MARGIN_MM,
     TEMPLATE_OFFSET_MM,
     TEMPLATE_SPACING_MM,
@@ -349,6 +350,7 @@ def load_case(folder):
         "template_margin_mm": TEMPLATE_MARGIN_MM,
         "template_offset_mm": TEMPLATE_OFFSET_MM,
         "template_tip_margin_mm": TEMPLATE_TIP_MARGIN_MM,
+        "template_image_clearance_mm": TEMPLATE_IMAGE_CLEARANCE_MM,
     }
 
 
