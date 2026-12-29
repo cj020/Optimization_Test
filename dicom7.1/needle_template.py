@@ -25,7 +25,11 @@ edge.
 
 import numpy as np
 
-from needle_mesh import line_aabb_intersection, structure_search_bounds
+from needle_mesh import (
+    line_aabb_intersection,
+    points_in_mask,
+    structure_search_bounds,
+)
 
 
 TEMPLATE_SPACING_MM = 5.0     # hole pitch of a standard prostate template
@@ -251,16 +255,152 @@ def build_needle_template(
     }
 
 
-def template_channel_geometry(template):
+def _sample_needle(start, end, step_mm=1.0):
+    """Points along the closed segment from ``start`` to ``end``."""
+    start = _as_xyz(start)
+    end = _as_xyz(end)
+    vec = end - start
+    length = float(np.linalg.norm(vec))
+    if length <= 1e-12:
+        return start.reshape(1, 3)
+    n = int(np.floor(length / float(step_mm) + 1e-9)) + 1
+    t = np.linspace(0.0, length, n)
+    return start[np.newaxis, :] + (t / length)[:, np.newaxis] * vec[np.newaxis, :]
+
+
+def _clip_line_to_box(start, direction, length, box_min, box_max):
+    """Clip the needle segment to an AABB. Returns ``(p_enter, p_exit)`` or ``(None, None)``."""
+    t_enter, t_exit = line_aabb_intersection(start, direction, box_min, box_max)
+    if t_enter is None or t_exit is None:
+        return None, None
+    t0 = max(float(t_enter), 0.0)
+    t1 = min(float(t_exit), float(length))
+    if t1 < t0:
+        return None, None
+    start = _as_xyz(start)
+    direction = _as_xyz(direction)
+    return start + t0 * direction, start + t1 * direction
+
+
+def build_potential_needles(
+    template,
+    masks,
+    origin,
+    spacing,
+    search_names,
+    target_names=None,
+    sample_step_mm=1.0,
+):
+    """Build one straight potential needle for every template hole.
+
+    Each needle starts at its template hole and ends at the tip side of
+    the insertion depth. The shaft is parallel to the template insertion
+    direction. The segment inside the CTV/PTV/OAR search box is recorded
+    for later meshing. Needles are kept even when they miss the target
+    volume; that hit is stored as a flag.
+
+    Returns
+    -------
+    needles : dict
+        Arrays of needle geometry, plus a per-needle record list.
+    """
+    if target_names is None:
+        target_names = template.get("target_names", [])
+
+    starts = np.asarray(template["holes_xyz"], dtype=np.float64)
+    ends = np.asarray(template["needle_tips"], dtype=np.float64)
+    hole_ids = np.asarray(template["hole_ids"], dtype=int)
+    n = len(starts)
+    if n == 0 or len(ends) != n or len(hole_ids) != n:
+        raise ValueError("Template holes, tips, and hole ids must have the same length.")
+
+    direction = np.asarray(template["insertion_direction"], dtype=np.float64).reshape(3)
+    box_min, box_max = structure_search_bounds(
+        masks, origin, spacing, names=search_names,
+    )
+    target_mask = _union_mask(masks, target_names)
+
+    directions = np.repeat(direction.reshape(1, 3), n, axis=0)
+    lengths = np.linalg.norm(ends - starts, axis=1)
+    search_starts = np.full((n, 3), np.nan, dtype=np.float64)
+    search_ends = np.full((n, 3), np.nan, dtype=np.float64)
+    intersects_search = np.zeros(n, dtype=bool)
+    intersects_target = np.zeros(n, dtype=bool)
+    records = []
+
+    for i in range(n):
+        start = starts[i]
+        end = ends[i]
+        length = float(lengths[i])
+        if length <= 1e-12:
+            raise ValueError(f"Needle {int(hole_ids[i])} has zero length.")
+        needle_dir = (end - start) / length
+        directions[i] = needle_dir
+
+        search_start = search_end = None
+        if box_min is not None:
+            search_start, search_end = _clip_line_to_box(
+                start, needle_dir, length, box_min, box_max,
+            )
+        if search_start is not None:
+            intersects_search[i] = True
+            search_starts[i] = search_start
+            search_ends[i] = search_end
+
+        samples = _sample_needle(start, end, step_mm=sample_step_mm)
+        hit_target = bool(np.any(points_in_mask(samples, target_mask, origin, spacing)))
+        intersects_target[i] = hit_target
+
+        records.append({
+            "needle_id": int(hole_ids[i]),
+            "hole_id": int(hole_ids[i]),
+            "start": start.copy(),
+            "end": end.copy(),
+            "direction": needle_dir.copy(),
+            "length_mm": length,
+            "search_start": None if search_start is None else search_start.copy(),
+            "search_end": None if search_end is None else search_end.copy(),
+            "intersects_search": bool(intersects_search[i]),
+            "intersects_target": hit_target,
+        })
+
+    return {
+        "n_needles": int(n),
+        "needle_ids": hole_ids.copy(),
+        "hole_ids": hole_ids.copy(),
+        "starts": starts,
+        "ends": ends,
+        "directions": directions,
+        "lengths_mm": lengths,
+        "search_starts": search_starts,
+        "search_ends": search_ends,
+        "intersects_search": intersects_search,
+        "intersects_target": intersects_target,
+        "needles": records,
+        "search_box_min": box_min,
+        "search_box_max": box_max,
+        "target_names": list(target_names),
+        "insertion_direction": direction.copy(),
+    }
+
+
+def template_channel_geometry(template, potential_needles=None):
     """Candidate needles in the channel-geometry format used by the mesher.
 
     Each hole becomes one straight channel from the template plane to the
     tip-side end of the insertion depth. Hole ids are used as channel ids.
     """
+    if potential_needles is not None:
+        starts = potential_needles["starts"]
+        ends = potential_needles["ends"]
+        ids = potential_needles["needle_ids"]
+    else:
+        starts = template["holes_xyz"]
+        ends = template["needle_tips"]
+        ids = template["hole_ids"]
+
     channels = []
-    for hole_id, start, end in zip(
-        template["hole_ids"], template["holes_xyz"], template["needle_tips"],
-    ):
+    for hole_id, start, end in zip(ids, starts, ends):
         channels.append({
             "channel_id": int(hole_id),
             "start": np.asarray(start, dtype=np.float64),
@@ -268,6 +408,36 @@ def template_channel_geometry(template):
             "n_control_points": 2,
         })
     return channels
+
+
+def print_potential_needles(needles):
+    """Print a summary of the template-based potential needles."""
+    n = needles["n_needles"]
+    lengths = needles["lengths_mm"]
+    n_search = int(np.count_nonzero(needles["intersects_search"]))
+    n_target = int(np.count_nonzero(needles["intersects_target"]))
+    d = needles["insertion_direction"]
+    print(f"\n{'='*70}")
+    print("POTENTIAL NEEDLES FROM TEMPLATE")
+    print(f"{'='*70}")
+    print(f"  Needles               : {n}")
+    print(f"  Insertion direction   : [{d[0]:.4f}, {d[1]:.4f}, {d[2]:.4f}]")
+    if n:
+        print(f"  Length                : {lengths.min():.2f} – {lengths.max():.2f} mm")
+        start = needles["starts"][0]
+        end = needles["ends"][0]
+        print(f"  First needle          : id {int(needles['needle_ids'][0])}  "
+              f"[{start[0]:.2f}, {start[1]:.2f}, {start[2]:.2f}] -> "
+              f"[{end[0]:.2f}, {end[1]:.2f}, {end[2]:.2f}]")
+    print(f"  Intersect search box  : {n_search} / {n}")
+    print(f"  Intersect target      : {n_target} / {n}  {needles['target_names']}")
+    box_min = needles["search_box_min"]
+    box_max = needles["search_box_max"]
+    if box_min is not None:
+        print(f"  Search box            : "
+              f"[{box_min[0]:.2f}, {box_max[0]:.2f}] × "
+              f"[{box_min[1]:.2f}, {box_max[1]:.2f}] × "
+              f"[{box_min[2]:.2f}, {box_max[2]:.2f}] mm")
 
 
 def print_needle_template(template):

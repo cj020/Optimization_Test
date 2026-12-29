@@ -728,8 +728,13 @@ class Scene3DView(QFrame):
         if template is None or template.get("n_holes", 0) == 0:
             return
 
-        holes = np.asarray(template["holes_xyz"], dtype=np.float64)
-        tips = np.asarray(template["needle_tips"], dtype=np.float64)
+        needles = case.get("potential_needles")
+        if needles is not None and needles.get("n_needles", 0) > 0:
+            holes = np.asarray(needles["starts"], dtype=np.float64)
+            tips = np.asarray(needles["ends"], dtype=np.float64)
+        else:
+            holes = np.asarray(template["holes_xyz"], dtype=np.float64)
+            tips = np.asarray(template["needle_tips"], dtype=np.float64)
         points = vtk.vtkPoints()
         lines = vtk.vtkCellArray()
         for start, end in zip(holes, tips):

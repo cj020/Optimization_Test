@@ -27,7 +27,9 @@ from needle_template import (
     TEMPLATE_SPACING_MM,
     TEMPLATE_TIP_MARGIN_MM,
     build_needle_template,
+    build_potential_needles,
     print_needle_template,
+    print_potential_needles,
     template_target_names,
 )
 from dose_contribution import dose_contribution
@@ -289,6 +291,19 @@ def load_case(folder):
     print_needle_template(needle_template)
 
     # ------------------------------------------------------------------
+    # 2c. Potential needle geometry from the template holes
+    # ------------------------------------------------------------------
+
+    try:
+        potential_needles = build_potential_needles(
+            needle_template, masks, vol_origin, vol_spacing, search_names,
+            target_names=target_names,
+        )
+    except ValueError as exc:
+        raise PipelineError(str(exc)) from exc
+    print_potential_needles(potential_needles)
+
+    # ------------------------------------------------------------------
     # 3. Extract dwell information from RTPLAN
     # ------------------------------------------------------------------
 
@@ -346,6 +361,7 @@ def load_case(folder):
         "plan_dwell_times": dwell_times,
         "plan_dwell_channels": channels,
         "needle_template": needle_template,
+        "potential_needles": potential_needles,
         "template_spacing_mm": TEMPLATE_SPACING_MM,
         "template_margin_mm": TEMPLATE_MARGIN_MM,
         "template_offset_mm": TEMPLATE_OFFSET_MM,
