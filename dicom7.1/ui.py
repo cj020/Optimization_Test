@@ -970,11 +970,16 @@ class CandidateDwellWindow(QWidget):
                                            _STRUCT_POINTS_MAX, rng)
                 self._structure_points.append((name, color, pts))
         self._needles = []
-        pos, channels = case["plan_dwell_positions"], case["plan_dwell_channels"]
-        for ch in np.unique(channels):
-            ix = np.flatnonzero(channels == ch)
-            if len(ix) >= 2:
-                self._needles.append((pos[ix[0]], pos[ix[-1]]))
+        potential = case.get("potential_needles")
+        if potential is not None and potential.get("n_needles", 0) > 0:
+            for start, end in zip(potential["starts"], potential["ends"]):
+                self._needles.append((start, end))
+        else:
+            pos, channels = case["plan_dwell_positions"], case["plan_dwell_channels"]
+            for ch in np.unique(channels):
+                ix = np.flatnonzero(channels == ch)
+                if len(ix) >= 2:
+                    self._needles.append((pos[ix[0]], pos[ix[-1]]))
         self._info.setText("No candidates computed yet -- click Refresh.")
         self._redraw()
 

@@ -2,7 +2,6 @@ import numpy as np
 from dicom_loader import (
     load_dicom,
     extract_dwell_points_with_dwell_time_and_direction,
-    extract_channel_geometry,
     get_source_strength,
     identify_structures,
     build_structure_masks,
@@ -30,6 +29,7 @@ from needle_template import (
     build_potential_needles,
     print_needle_template,
     print_potential_needles,
+    template_channel_geometry,
     template_target_names,
 )
 from dose_contribution import dose_contribution
@@ -392,19 +392,22 @@ def build_candidate_mesh(case, candidate_region=CANDIDATES_ALL,
     masks = case["masks"]
     structure_classes = case["structure_classes"]
     search_names = case["search_names"]
-    rtplan = case["rtplan"]
+    needle_template = case.get("needle_template")
+    potential_needles = case.get("potential_needles")
+    if needle_template is None or potential_needles is None:
+        raise PipelineError("Potential needles have not been built from the template.")
 
     # ------------------------------------------------------------------
-    # 4. Mesh each channel along the needle line inside the PTV+OAR box
+    # 4. Mesh each potential needle inside the PTV+OAR box
     # ------------------------------------------------------------------
 
     print(f"\n{'='*70}")
-    print("NEEDLE MESHING (channel line ∩ CTV/PTV/OAR bounding box, 1 mm)")
+    print("NEEDLE MESHING (potential needle ∩ CTV/PTV/OAR bounding box, 1 mm)")
     print(f"{'='*70}")
 
-    plan_channels = extract_channel_geometry(rtplan)
-    if not plan_channels:
-        raise PipelineError("No channel start/end points found in RTPLAN.")
+    needle_channels = template_channel_geometry(needle_template, potential_needles)
+    if not needle_channels:
+        raise PipelineError("No potential needles available to mesh.")
 
     box_min, box_max = structure_search_bounds(
         masks, vol_origin, vol_spacing, names=search_names,
@@ -419,24 +422,25 @@ def build_candidate_mesh(case, candidate_region=CANDIDATES_ALL,
     print(f"    Size: {box_max[0] - box_min[0]:.2f} × "
           f"{box_max[1] - box_min[1]:.2f} × "
           f"{box_max[2] - box_min[2]:.2f} mm")
-    print(f"  Channels from RTPLAN (dwell positions ignored): {len(plan_channels)}")
+    print(f"  Potential needles from template: {len(needle_channels)}")
 
     needle_meshes = {}   # channel_id -> mesh_points (K, 3)
     needle_labels = {}   # channel_id -> list of label dicts
 
-    print(f"\n  {'Channel':<10} {'CPs':>5} {'Needle (mm)':>12} "
+    print(f"\n  {'Needle':<10} {'CPs':>5} {'Needle (mm)':>12} "
           f"{'t_enter':>10} {'t_exit':>10} {'Mesh pts':>9} "
           f"{'CTV/PTV':>8} {'OAR':>6} {'Out':>6}")
     print(f"  {'-'*10} {'-'*5} {'-'*12} {'-'*10} {'-'*10} {'-'*9} "
           f"{'-'*8} {'-'*6} {'-'*6}")
 
     total_mesh_points = 0
+    n_miss = 0
 
-    for ch in plan_channels:
+    for ch in needle_channels:
         ch_id = int(ch["channel_id"])
         needle_len = float(np.linalg.norm(ch["end"] - ch["start"]))
         mesh_pts, t_entry, t_exit = mesh_channel_in_search_space(
-            ch["start"], ch["end"], box_min, box_max, mesh_step=1.0,
+            ch["start"], ch["end"], box_min, box_max, mesh_step=1.0, finite=True,
         )
         labels = label_mesh_points(
             mesh_pts, masks, vol_origin, vol_spacing, structure_classes,
@@ -445,8 +449,7 @@ def build_candidate_mesh(case, candidate_region=CANDIDATES_ALL,
         needle_labels[ch_id] = labels
 
         if len(mesh_pts) == 0:
-            print(f"  {ch_id:<10} {ch['n_control_points']:>5} {needle_len:>12.2f} "
-                  f"  (no search-space intersection)")
+            n_miss += 1
             continue
 
         n_target = sum(1 for lab in labels if lab["in_ctv"] or lab["in_ptv"])
@@ -458,7 +461,8 @@ def build_candidate_mesh(case, candidate_region=CANDIDATES_ALL,
               f"{t_entry:>10.2f} {t_exit:>10.2f} {len(mesh_pts):>9} "
               f"{n_target:>8} {n_oar:>6} {n_out:>6}")
 
-    print(f"\n  Total mesh points across all needles: {total_mesh_points}")
+    print(f"\n  Needles with no search-space intersection: {n_miss}")
+    print(f"  Total mesh points across all needles: {total_mesh_points}")
 
     mesh_dwells = assemble_mesh_dwells(needle_meshes, needle_labels)
 
@@ -543,7 +547,7 @@ def build_mesh(case, candidate_region=CANDIDATES_ALL,
                ptv_margin_mm=EXTENDED_PTV_MARGIN_MM,
                ctv_margin_mm=EXTENDED_CTV_MARGIN_MM,
                grid_mm=GRID_1MM):
-    """Steps 4-5: mesh the RTPLAN channels and compute the uniform-time TG-43 dose.
+    """Steps 4-5: mesh the potential template needles and compute the uniform-time TG-43 dose.
 
     Parameters
     ----------

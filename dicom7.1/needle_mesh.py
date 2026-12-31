@@ -98,29 +98,32 @@ def line_aabb_intersection(point, direction, box_min, box_max):
 
 
 def mesh_channel_in_search_space(channel_start, channel_end, box_min, box_max,
-                                 mesh_step=1.0):
+                                 mesh_step=1.0, finite=False):
     """Mesh one needle along the line through its start and end points.
 
-    Current plan dwells are ignored. The catheter is the infinite straight
-    line through ``channel_start`` and ``channel_end``. Candidate vertices
-    are the samples of that line that lie inside the PTV/OAR search box.
+    Candidate vertices are samples of that line that lie inside the
+    PTV/OAR search box. If ``finite`` is True, samples stay on the closed
+    segment from ``channel_start`` to ``channel_end``. If ``finite`` is
+    False, the catheter is the infinite straight line through those points.
 
     Parameters
     ----------
     channel_start, channel_end : array-like (3,)
-        World coordinates of the needle endpoints from the RTPLAN channel.
+        World coordinates of the needle endpoints.
     box_min, box_max : array-like (3,)
         Search-space AABB in world mm.
     mesh_step : float
         Spacing between mesh points (mm).
+    finite : bool
+        If True, keep only samples on the needle segment.
 
     Returns
     -------
     mesh_points : ndarray (K, 3)
         World-coordinate samples along the needle, inside the search box.
     t_enter, t_exit : float or None
-        Arc-length parameters (mm from ``channel_start``) where the line
-        enters and leaves the search box.
+        Arc-length parameters (mm from ``channel_start``) where the meshed
+        line enters and leaves the search box.
     """
     p0 = _as_xyz(channel_start)
     p1 = _as_xyz(channel_end)
@@ -133,6 +136,12 @@ def mesh_channel_in_search_space(channel_start, channel_end, box_min, box_max,
     t_enter, t_exit = line_aabb_intersection(p0, direction, box_min, box_max)
     if t_enter is None or t_exit is None or t_exit < t_enter:
         return np.empty((0, 3), dtype=np.float64), None, None
+
+    if finite:
+        t_enter = max(float(t_enter), 0.0)
+        t_exit = min(float(t_exit), float(length))
+        if t_exit < t_enter:
+            return np.empty((0, 3), dtype=np.float64), None, None
 
     n_step = int(np.floor((t_exit - t_enter) / mesh_step + 1e-9)) + 1
     t_mesh = t_enter + np.arange(n_step, dtype=np.float64) * mesh_step
