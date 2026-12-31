@@ -28,7 +28,7 @@ def main():
     #   --extended-ptv restricts candidate dwells to the Extended PTV (PTV + 5 mm).
     #   --extended-ctv restricts candidate dwells to the Extended CTV (CTV + 5 mm).
     #   --grid 3 uses a 3 mm dose / optimiser / criteria grid (display stays native; default 1 mm).
-    #   --fista optimises dwell times with FISTA on the fixed candidate mesh.
+    #   --fista optimises dwell times with FISTA on the template-needle candidate mesh.
     if len(sys.argv) >= 3 and sys.argv[1] == "--cli":
         extra = sys.argv[3:]
         if "--extended-ctv" in extra:

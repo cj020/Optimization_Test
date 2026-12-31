@@ -699,7 +699,7 @@ def run_ipsa(dwell_positions, dwell_directions, dwell_times,
         print(f"    Total  : {opt_active.sum():.2f} s")
 
     if channel_ids is not None and len(opt_active) > 0:
-        print(f"\n  Active dwells per channel:")
+        print(f"\n  Active dwells per needle:")
         channel_ids = np.asarray(channel_ids)
         for ch in sorted(set(channel_ids.tolist()),
                          key=lambda c: (0, int(c)) if str(c).lstrip('-').isdigit()
@@ -707,7 +707,7 @@ def run_ipsa(dwell_positions, dwell_directions, dwell_times,
             mask = channel_ids == ch
             n_ch = int(np.sum(optimized_times[mask] > 0))
             tot_ch = float(optimized_times[mask].sum())
-            print(f"    Channel {ch}: {n_ch:>4} / {int(mask.sum())} vertices  "
+            print(f"    Needle {ch}: {n_ch:>4} / {int(mask.sum())} vertices  "
                   f"({tot_ch:.2f} s)")
             
     return optimized_times, history

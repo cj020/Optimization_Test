@@ -2,8 +2,9 @@
 
 Layout follows the HDR Brachy TPS reference UI: the window opens empty,
 File > Import DICOM Folder... loads a case in the background, and
-Optimization > Optimization Settings... > Run optimises dwell times (IPSA or FISTA)
-and shows the optimised dwell positions and dwell times.
+Optimization > Optimization Settings... > Run optimises dwell times on the
+template potential-needle meshes (IPSA or FISTA) and shows the optimised
+dwell positions and dwell times.
 """
 
 import csv
@@ -250,7 +251,7 @@ class ViewerState:
         return int(np.clip(idx, 0, c["volume"].shape[axis] - 1))
 
     def dwells(self):
-        """Displayed dwell set: RTPLAN dwells after loading, active optimised dwells after a run.
+        """Displayed dwell set: RTPLAN dwells after loading, active optimised dwells on the template-needle mesh after a run.
 
         Returns (positions (N, 3), times (N,), channels (N,), regions list or None).
         """
@@ -682,34 +683,6 @@ class Scene3DView(QFrame):
             actor = self._surface_actor(mask, color, 0.25)
             self.renderer.AddActor(actor)
             self._structure_actors.append(actor)
-
-        # Catheter lines through each channel's RTPLAN dwell positions.
-        pos = case["plan_dwell_positions"]
-        channels = case["plan_dwell_channels"]
-        points = vtk.vtkPoints()
-        for p in pos:
-            points.InsertNextPoint(*p)
-        lines = vtk.vtkCellArray()
-        for ch in np.unique(channels):
-            ix = np.flatnonzero(channels == ch)
-            if len(ix) < 2:
-                continue
-            line = vtk.vtkPolyLine()
-            line.GetPointIds().SetNumberOfIds(len(ix))
-            for k, i in enumerate(ix):
-                line.GetPointIds().SetId(k, int(i))
-            lines.InsertNextCell(line)
-        poly = vtk.vtkPolyData()
-        poly.SetPoints(points)
-        poly.SetLines(lines)
-        mapper = vtk.vtkPolyDataMapper()
-        mapper.SetInputData(poly)
-        needle_actor = vtk.vtkActor()
-        needle_actor.SetMapper(mapper)
-        needle_actor.GetProperty().SetColor(0.75, 0.75, 0.75)
-        needle_actor.GetProperty().SetLineWidth(1.5)
-        self.renderer.AddActor(needle_actor)
-        self._structure_actors.append(needle_actor)
 
         self._set_template()
         self.set_dwells()

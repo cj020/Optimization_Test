@@ -596,13 +596,16 @@ def build_mesh(case, candidate_region=CANDIDATES_ALL,
     orig_total = float(orig_active.sum()) if len(orig_active) else 0.0
     orig_mean = float(orig_active.mean()) if len(orig_active) else 1.0
     orig_max = float(orig_active.max()) if len(orig_active) else 1.0
-    # Same total irradiation time as the original plan, spread evenly over
-    # every mesh vertex. IPSA then turns unused vertices off (time -> 0)
-    # and slides remaining activity along each catheter.
+    # Use the original plan total time as the irradiation budget, spread
+    # evenly over every template-needle mesh vertex. IPSA then turns unused
+    # vertices off (time -> 0) and slides remaining activity along each
+    # potential needle.
     uniform_time = orig_total / n_mesh if n_mesh else 0.0
     initial_dwell_times = np.full(n_mesh, uniform_time, dtype=np.float64)
 
-    print(f"\n  Candidate mesh vertices    : {n_mesh}")
+    n_needles = int(len(np.unique(mesh_channels))) if n_mesh else 0
+    print(f"\n  Template needles with mesh : {n_needles}")
+    print(f"  Candidate mesh vertices    : {n_mesh}")
     print(f"  Original active dwells     : {len(orig_active)}")
     print(f"  Original mean dwell time   : {orig_mean:.4f} s")
     print(f"  Uniform mesh dwell time    : {uniform_time:.4f} s")
@@ -652,11 +655,13 @@ def build_mesh(case, candidate_region=CANDIDATES_ALL,
 
 def optimize_case(case, rx_params=None, ipsa_params=None, mesh_params=None,
                   method="ipsa", fista_params=None):
-    """Steps 4-12: needle mesh, initial loss, optimisation, dose, evaluation.
+    """Steps 4-12: template-needle mesh, initial loss, optimisation, dose, evaluation.
 
-    ``method`` is ``"ipsa"`` (dwell time and mesh position) or ``"fista"``
-    (dwell time only, on the fixed candidate mesh). ``mesh_params`` may set
-    ``candidate_region`` (``CANDIDATES_ALL``, ``CANDIDATES_EXTENDED_PTV``, or
+    Candidate dwells lie on the meshes of the template potential needles.
+    ``method`` is ``"ipsa"`` (dwell time and mesh position along each
+    potential needle) or ``"fista"`` (dwell time only, on the fixed
+    candidate mesh). ``mesh_params`` may set ``candidate_region``
+    (``CANDIDATES_ALL``, ``CANDIDATES_EXTENDED_PTV``, or
     ``CANDIDATES_EXTENDED_CTV``), ``ptv_margin_mm`` / ``ctv_margin_mm``, and
     ``grid_mm`` (1 or 3) for ``build_mesh``. Dose, the optimiser, and
     clinical criteria use that calculation grid; the displayed image stays
@@ -669,6 +674,12 @@ def optimize_case(case, rx_params=None, ipsa_params=None, mesh_params=None,
         losses, and the clinical evaluation report.
     """
     rx_params = copy_prescription_params(rx_params)
+    if case.get("potential_needles") is None:
+        raise PipelineError("Potential needles have not been built from the template.")
+    print(f"\n{'='*70}")
+    print("OPTIMISATION ON TEMPLATE POTENTIAL-NEEDLE MESHES")
+    print(f"{'='*70}")
+    print(f"  Potential needles : {case['potential_needles']['n_needles']}")
     mesh = build_mesh(case, **(mesh_params or {}))
 
     volume = mesh["calc_volume"]
@@ -844,6 +855,8 @@ def optimize_case(case, rx_params=None, ipsa_params=None, mesh_params=None,
         print(f"  Candidate region : {EXTENDED_CTV_NAME} (CTV + {mesh['ctv_margin_mm']:g} mm)")
     else:
         print(f"  Candidate region : all mesh vertices in the search area")
+    print(f"  Template needles : {case['potential_needles']['n_needles']} potential, "
+          f"{len(np.unique(mesh_channels))} with mesh vertices")
     print(f"  Mesh candidates  : {n_mesh}  "
           f"(CTV/PTV {sum(1 for lab in mesh_labels if lab['in_ctv'] or lab['in_ptv'])}, "
           f"OAR {sum(1 for lab in mesh_labels if lab['in_oar'])}, "
